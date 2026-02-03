@@ -1,0 +1,847 @@
+================================================================================
+  클라이언트 측 청크 기반 이미지 다운로드 구현 가이드
+================================================================================
+
+작성일: 2024
+서버 버전: .NET 8
+프로토콜: Binary Packet (TCP)
+최대 패킷 크기: 500KB
+청크 크기: 400KB
+
+================================================================================
+1. 개요
+================================================================================
+
+서버에서 제공하는 청크 기반 이미지 다운로드 API를 사용하여
+대용량 이미지(최대 10MB)를 안전하게 다운로드합니다.
+
+**사용 시나리오:**
+- 작은 이미지(400KB 이하): DOWNLOAD_IMAGE (303) 사용
+- 큰 이미지(400KB 초과): DOWNLOAD_IMAGE_START/CHUNK (314/315) 사용
+
+================================================================================
+2. CommandId 정의
+================================================================================
+
+클라이언트에 다음 CommandId를 추가하세요:
+
+```csharp
+public enum CommandId : ushort
+{
+    // 기존 명령어들...
+    DOWNLOAD_IMAGE = 303,           // 작은 이미지 다운로드 (400KB 이하)
+    
+    // 청크 다운로드 (400KB 초과)
+    DOWNLOAD_IMAGE_START = 314,     // 메타데이터 요청
+    DOWNLOAD_IMAGE_CHUNK = 315,     // 청크 데이터 요청
+}
+```
+
+================================================================================
+3. 패킷 인코더/디코더
+================================================================================
+
+3-1. 인코더 (요청 패킷 생성)
+---------------------------------
+
+```csharp
+public static class PacketEncoder
+{
+    /// <summary>
+    /// DOWNLOAD_IMAGE 요청 인코드 (작은 이미지용)
+    /// </summary>
+    public static byte[] EncodeDownloadImage(int messageId)
+    {
+        var writer = new BinaryDataWriter();
+        writer.WriteInt32(messageId);
+        return writer.ToArray();
+    }
+
+    /// <summary>
+    /// DOWNLOAD_IMAGE_START 요청 인코드
+    /// </summary>
+    public static byte[] EncodeDownloadImageStart(int messageId)
+    {
+        var writer = new BinaryDataWriter();
+        writer.WriteInt32(messageId);
+        return writer.ToArray();
+    }
+
+    /// <summary>
+    /// DOWNLOAD_IMAGE_CHUNK 요청 인코드
+    /// </summary>
+    public static byte[] EncodeDownloadImageChunk(int messageId, int chunkIndex)
+    {
+        var writer = new BinaryDataWriter();
+        writer.WriteInt32(messageId);
+        writer.WriteInt32(chunkIndex);
+        return writer.ToArray();
+    }
+}
+```
+
+3-2. 디코더 (응답 패킷 파싱)
+---------------------------------
+
+```csharp
+public static class PacketDecoder
+{
+    /// <summary>
+    /// DOWNLOAD_IMAGE 응답 디코드 (작은 이미지)
+    /// </summary>
+    public static (bool success, string message, string fileName, byte[] imageData) 
+        DecodeDownloadImageResponse(byte[] data)
+    {
+        var reader = new BinaryDataReader(data);
+        bool success = reader.ReadBool();
+        string message = reader.ReadString();
+        
+        if (!success)
+        {
+            return (false, message, "", Array.Empty<byte>());
+        }
+        
+        string fileName = reader.ReadString();
+        byte[] imageData = reader.ReadBytes();
+        
+        return (success, message, fileName, imageData);
+    }
+
+    /// <summary>
+    /// DOWNLOAD_IMAGE_START 응답 디코드
+    /// </summary>
+    public static (bool success, string message, string fileName, long fileSize, int totalChunks) 
+        DecodeDownloadImageStartResponse(byte[] data)
+    {
+        var reader = new BinaryDataReader(data);
+        bool success = reader.ReadBool();
+        string message = reader.ReadString();
+        
+        if (!success)
+        {
+            return (false, message, "", 0, 0);
+        }
+        
+        string fileName = reader.ReadString();
+        long fileSize = reader.ReadInt64();
+        int totalChunks = reader.ReadInt32();
+        
+        return (success, message, fileName, fileSize, totalChunks);
+    }
+
+    /// <summary>
+    /// DOWNLOAD_IMAGE_CHUNK 응답 디코드
+    /// </summary>
+    public static (bool success, string message, int chunkIndex, byte[] chunkData) 
+        DecodeDownloadImageChunkResponse(byte[] data)
+    {
+        var reader = new BinaryDataReader(data);
+        bool success = reader.ReadBool();
+        string message = reader.ReadString();
+        
+        if (!success)
+        {
+            return (false, message, -1, Array.Empty<byte>());
+        }
+        
+        int chunkIndex = reader.ReadInt32();
+        byte[] chunkData = reader.ReadBytes();
+        
+        return (success, message, chunkIndex, chunkData);
+    }
+}
+```
+
+================================================================================
+4. API 서비스 구현
+================================================================================
+
+4-1. 작은 이미지 다운로드 (400KB 이하)
+---------------------------------
+
+```csharp
+/// <summary>
+/// 작은 이미지 다운로드 (400KB 이하)
+/// </summary>
+public async Task<(bool success, string message, byte[] imageData)> 
+    DownloadSmallImageAsync(int messageId)
+{
+    try
+    {
+        // 1. 요청 패킷 생성
+        byte[] requestData = PacketEncoder.EncodeDownloadImage(messageId);
+        var requestPacket = new BinaryPacket
+        {
+            CommandId = CommandId.DOWNLOAD_IMAGE,
+            Data = requestData
+        };
+
+        // 2. 서버로 전송
+        await SendPacketAsync(requestPacket);
+
+        // 3. 응답 수신
+        var responsePacket = await ReceivePacketAsync();
+        
+        if (responsePacket.CommandId != CommandId.DOWNLOAD_IMAGE)
+        {
+            return (false, "잘못된 응답", Array.Empty<byte>());
+        }
+
+        // 4. 응답 디코드
+        var (success, message, fileName, imageData) = 
+            PacketDecoder.DecodeDownloadImageResponse(responsePacket.Data);
+
+        if (success)
+        {
+            Debug.WriteLine($"[다운로드] 성공: {fileName}, {imageData.Length} bytes");
+        }
+        else
+        {
+            Debug.WriteLine($"[다운로드] 실패: {message}");
+        }
+
+        return (success, message, imageData);
+    }
+    catch (Exception ex)
+    {
+        Debug.WriteLine($"[다운로드] 오류: {ex.Message}");
+        return (false, $"다운로드 오류: {ex.Message}", Array.Empty<byte>());
+    }
+}
+```
+
+4-2. 큰 이미지 청크 다운로드 (400KB 초과)
+---------------------------------
+
+```csharp
+/// <summary>
+/// 큰 이미지 청크 다운로드 (400KB 초과, 최대 10MB)
+/// </summary>
+public async Task<(bool success, string message, byte[] imageData)> 
+    DownloadLargeImageAsync(int messageId, IProgress<int>? progress = null)
+{
+    try
+    {
+        // 1. START 요청: 메타데이터 조회
+        byte[] startRequestData = PacketEncoder.EncodeDownloadImageStart(messageId);
+        var startRequestPacket = new BinaryPacket
+        {
+            CommandId = CommandId.DOWNLOAD_IMAGE_START,
+            Data = startRequestData
+        };
+
+        await SendPacketAsync(startRequestPacket);
+        var startResponsePacket = await ReceivePacketAsync();
+
+        if (startResponsePacket.CommandId != CommandId.DOWNLOAD_IMAGE_START)
+        {
+            return (false, "잘못된 응답", Array.Empty<byte>());
+        }
+
+        // 2. START 응답 디코드
+        var (startSuccess, startMessage, fileName, fileSize, totalChunks) = 
+            PacketDecoder.DecodeDownloadImageStartResponse(startResponsePacket.Data);
+
+        if (!startSuccess)
+        {
+            return (false, startMessage, Array.Empty<byte>());
+        }
+
+        Debug.WriteLine($"[다운로드 시작] {fileName}, {fileSize} bytes, {totalChunks} chunks");
+
+        // 3. 전체 이미지 버퍼 생성
+        byte[] fullImageData = new byte[fileSize];
+        int currentOffset = 0;
+
+        // 4. 청크별 다운로드
+        for (int chunkIndex = 0; chunkIndex < totalChunks; chunkIndex++)
+        {
+            // 4-1. CHUNK 요청
+            byte[] chunkRequestData = PacketEncoder.EncodeDownloadImageChunk(messageId, chunkIndex);
+            var chunkRequestPacket = new BinaryPacket
+            {
+                CommandId = CommandId.DOWNLOAD_IMAGE_CHUNK,
+                Data = chunkRequestData
+            };
+
+            await SendPacketAsync(chunkRequestPacket);
+            var chunkResponsePacket = await ReceivePacketAsync();
+
+            if (chunkResponsePacket.CommandId != CommandId.DOWNLOAD_IMAGE_CHUNK)
+            {
+                return (false, "잘못된 청크 응답", Array.Empty<byte>());
+            }
+
+            // 4-2. CHUNK 응답 디코드
+            var (chunkSuccess, chunkMessage, receivedChunkIndex, chunkData) = 
+                PacketDecoder.DecodeDownloadImageChunkResponse(chunkResponsePacket.Data);
+
+            if (!chunkSuccess)
+            {
+                return (false, $"청크 {chunkIndex} 다운로드 실패: {chunkMessage}", Array.Empty<byte>());
+            }
+
+            // 4-3. 청크 데이터 복사
+            Array.Copy(chunkData, 0, fullImageData, currentOffset, chunkData.Length);
+            currentOffset += chunkData.Length;
+
+            // 4-4. 진행률 보고
+            int progressPercent = (int)((chunkIndex + 1) * 100.0 / totalChunks);
+            progress?.Report(progressPercent);
+
+            Debug.WriteLine($"[다운로드 진행] {chunkIndex + 1}/{totalChunks} ({progressPercent}%)");
+        }
+
+        Debug.WriteLine($"[다운로드 완료] {fileName}, {fullImageData.Length} bytes");
+        return (true, "다운로드 성공", fullImageData);
+    }
+    catch (Exception ex)
+    {
+        Debug.WriteLine($"[다운로드] 오류: {ex.Message}");
+        return (false, $"다운로드 오류: {ex.Message}", Array.Empty<byte>());
+    }
+}
+```
+
+4-3. 자동 선택 다운로드 (권장)
+---------------------------------
+
+```csharp
+/// <summary>
+/// 파일 크기에 따라 자동으로 다운로드 방식 선택
+/// </summary>
+public async Task<(bool success, string message, byte[] imageData)> 
+    DownloadImageAsync(int messageId, long? estimatedFileSize = null, IProgress<int>? progress = null)
+{
+    // 1. 파일 크기를 모르는 경우: 작은 방식 시도 후 청크 방식으로 폴백
+    if (!estimatedFileSize.HasValue)
+    {
+        var (success, message, imageData) = await DownloadSmallImageAsync(messageId);
+        
+        if (success)
+        {
+            return (true, message, imageData);
+        }
+        
+        // "파일이 너무 큽니다" 메시지인 경우 청크 방식 시도
+        if (message.Contains("청크 다운로드"))
+        {
+            Debug.WriteLine("[다운로드] 작은 방식 실패, 청크 방식으로 재시도");
+            return await DownloadLargeImageAsync(messageId, progress);
+        }
+        
+        return (false, message, Array.Empty<byte>());
+    }
+    
+    // 2. 파일 크기를 아는 경우: 크기에 따라 자동 선택
+    const int SMALL_IMAGE_THRESHOLD = 400 * 1024; // 400KB
+    
+    if (estimatedFileSize.Value <= SMALL_IMAGE_THRESHOLD)
+    {
+        return await DownloadSmallImageAsync(messageId);
+    }
+    else
+    {
+        return await DownloadLargeImageAsync(messageId, progress);
+    }
+}
+```
+
+================================================================================
+5. ViewModel/UI 통합
+================================================================================
+
+5-1. ViewModel 예시 (WPF/MVVM)
+---------------------------------
+
+```csharp
+public class ChatViewModel : ViewModelBase
+{
+    private readonly ApiService _apiService;
+    
+    /// <summary>
+    /// 이미지 다운로드 커맨드
+    /// </summary>
+    public ICommand DownloadImageCommand { get; }
+    
+    private int _downloadProgress;
+    public int DownloadProgress
+    {
+        get => _downloadProgress;
+        set => SetProperty(ref _downloadProgress, value);
+    }
+    
+    private bool _isDownloading;
+    public bool IsDownloading
+    {
+        get => _isDownloading;
+        set => SetProperty(ref _isDownloading, value);
+    }
+    
+    public ChatViewModel(ApiService apiService)
+    {
+        _apiService = apiService;
+        DownloadImageCommand = new AsyncRelayCommand<MessageViewModel>(DownloadImageAsync);
+    }
+    
+    /// <summary>
+    /// 이미지 다운로드 및 저장
+    /// </summary>
+    private async Task DownloadImageAsync(MessageViewModel? messageViewModel)
+    {
+        if (messageViewModel?.MessageId == null || messageViewModel.ImageFileSize == null)
+        {
+            MessageBox.Show("이미지 정보가 없습니다.");
+            return;
+        }
+        
+        try
+        {
+            IsDownloading = true;
+            DownloadProgress = 0;
+            
+            // 진행률 리포터
+            var progress = new Progress<int>(percent =>
+            {
+                DownloadProgress = percent;
+            });
+            
+            // 이미지 다운로드 (자동 선택)
+            var (success, message, imageData) = await _apiService.DownloadImageAsync(
+                messageViewModel.MessageId.Value,
+                messageViewModel.ImageFileSize,
+                progress);
+            
+            if (!success)
+            {
+                MessageBox.Show($"다운로드 실패: {message}");
+                return;
+            }
+            
+            // 파일 저장 대화상자
+            var saveDialog = new SaveFileDialog
+            {
+                FileName = messageViewModel.FileName ?? "image.jpg",
+                Filter = "Image Files|*.jpg;*.jpeg;*.png;*.gif;*.bmp|All Files|*.*"
+            };
+            
+            if (saveDialog.ShowDialog() == true)
+            {
+                await File.WriteAllBytesAsync(saveDialog.FileName, imageData);
+                MessageBox.Show($"저장 완료: {saveDialog.FileName}");
+            }
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show($"오류: {ex.Message}");
+        }
+        finally
+        {
+            IsDownloading = false;
+            DownloadProgress = 0;
+        }
+    }
+    
+    /// <summary>
+    /// 이미지 미리보기 (메모리에만 로드)
+    /// </summary>
+    private async Task PreviewImageAsync(MessageViewModel? messageViewModel)
+    {
+        if (messageViewModel?.MessageId == null)
+            return;
+        
+        try
+        {
+            IsDownloading = true;
+            
+            var progress = new Progress<int>(percent =>
+            {
+                DownloadProgress = percent;
+            });
+            
+            var (success, message, imageData) = await _apiService.DownloadImageAsync(
+                messageViewModel.MessageId.Value,
+                messageViewModel.ImageFileSize,
+                progress);
+            
+            if (!success)
+            {
+                MessageBox.Show($"이미지 로드 실패: {message}");
+                return;
+            }
+            
+            // BitmapImage로 변환하여 UI에 표시
+            using var ms = new MemoryStream(imageData);
+            var bitmap = new BitmapImage();
+            bitmap.BeginInit();
+            bitmap.CacheOption = BitmapCacheOption.OnLoad;
+            bitmap.StreamSource = ms;
+            bitmap.EndInit();
+            bitmap.Freeze();
+            
+            // 새 창에 표시
+            var window = new ImagePreviewWindow
+            {
+                DataContext = new ImagePreviewViewModel
+                {
+                    ImageSource = bitmap,
+                    FileName = messageViewModel.FileName
+                }
+            };
+            window.Show();
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show($"오류: {ex.Message}");
+        }
+        finally
+        {
+            IsDownloading = false;
+            DownloadProgress = 0;
+        }
+    }
+}
+```
+
+5-2. XAML 예시
+---------------------------------
+
+```xaml
+<!-- 메시지 항목 템플릿 -->
+<DataTemplate x:Key="ImageMessageTemplate">
+    <StackPanel>
+        <!-- 썸네일 이미지 -->
+        <Image Source="{Binding ThumbnailSource}" 
+               Width="200" Height="200" 
+               Stretch="Uniform"
+               Cursor="Hand"
+               MouseLeftButtonDown="Image_Click"/>
+        
+        <!-- 파일 정보 -->
+        <TextBlock Text="{Binding FileName}" 
+                   FontSize="12" Foreground="Gray"/>
+        <TextBlock Text="{Binding ImageFileSizeFormatted}" 
+                   FontSize="11" Foreground="Gray"/>
+        
+        <!-- 다운로드 버튼 -->
+        <Button Content="원본 다운로드" 
+                Command="{Binding DataContext.DownloadImageCommand, 
+                         RelativeSource={RelativeSource AncestorType=Window}}"
+                CommandParameter="{Binding}"
+                Margin="0,5,0,0"/>
+        
+        <!-- 진행률 표시 -->
+        <ProgressBar Value="{Binding DataContext.DownloadProgress, 
+                            RelativeSource={RelativeSource AncestorType=Window}}"
+                     Height="4"
+                     Visibility="{Binding DataContext.IsDownloading, 
+                                 RelativeSource={RelativeSource AncestorType=Window},
+                                 Converter={StaticResource BoolToVisibilityConverter}}"
+                     Margin="0,5,0,0"/>
+    </StackPanel>
+</DataTemplate>
+```
+
+================================================================================
+6. 사용 예시
+================================================================================
+
+6-1. 단순 다운로드
+---------------------------------
+
+```csharp
+// MessageId를 알고 있는 경우
+int messageId = 123;
+
+var (success, message, imageData) = await apiService.DownloadImageAsync(messageId);
+
+if (success)
+{
+    // 파일 저장
+    await File.WriteAllBytesAsync("downloaded_image.jpg", imageData);
+    Console.WriteLine($"다운로드 성공: {imageData.Length} bytes");
+}
+else
+{
+    Console.WriteLine($"다운로드 실패: {message}");
+}
+```
+
+6-2. 진행률 표시 다운로드
+---------------------------------
+
+```csharp
+var progress = new Progress<int>(percent =>
+{
+    Console.WriteLine($"다운로드 진행: {percent}%");
+    // 또는 ProgressBar.Value = percent;
+});
+
+var (success, message, imageData) = await apiService.DownloadImageAsync(
+    messageId: 123,
+    estimatedFileSize: 2_000_000, // 2MB
+    progress: progress
+);
+```
+
+6-3. 비동기 다운로드 (여러 파일)
+---------------------------------
+
+```csharp
+var downloadTasks = new List<Task<(bool, string, byte[])>>();
+
+foreach (var messageId in imageMessageIds)
+{
+    var task = apiService.DownloadImageAsync(messageId);
+    downloadTasks.Add(task);
+}
+
+var results = await Task.WhenAll(downloadTasks);
+
+foreach (var (success, message, imageData) in results)
+{
+    if (success)
+    {
+        // 처리...
+    }
+}
+```
+
+================================================================================
+7. 오류 처리
+================================================================================
+
+7-1. 일반적인 오류 메시지
+---------------------------------
+
+| 오류 메시지 | 원인 | 해결 방법 |
+|------------|------|----------|
+| "메시지를 찾을 수 없습니다" | MessageId 오류 | MessageId 확인 |
+| "이미지 메시지가 아닙니다" | Text 메시지 | MessageType 확인 |
+| "권한이 없습니다" | 채팅방 미참여 | 권한 확인 |
+| "이미지 파일이 존재하지 않습니다" | 서버 파일 삭제됨 | 사용자에게 알림 |
+| "파일이 너무 큽니다" | 400KB 초과 | 청크 방식 사용 |
+| "청크 X 다운로드 실패" | 네트워크 오류 | 재시도 |
+
+7-2. 재시도 로직
+---------------------------------
+
+```csharp
+public async Task<(bool success, string message, byte[] imageData)> 
+    DownloadImageWithRetryAsync(int messageId, int maxRetries = 3)
+{
+    for (int attempt = 1; attempt <= maxRetries; attempt++)
+    {
+        try
+        {
+            var result = await DownloadImageAsync(messageId);
+            
+            if (result.success)
+            {
+                return result;
+            }
+            
+            // 서버 오류가 아니면 재시도하지 않음
+            if (!result.message.Contains("오류") && !result.message.Contains("실패"))
+            {
+                return result;
+            }
+            
+            if (attempt < maxRetries)
+            {
+                Debug.WriteLine($"[재시도] {attempt}/{maxRetries}");
+                await Task.Delay(1000 * attempt); // 1초, 2초, 3초 대기
+            }
+        }
+        catch (Exception ex)
+        {
+            if (attempt == maxRetries)
+            {
+                return (false, $"최대 재시도 횟수 초과: {ex.Message}", Array.Empty<byte>());
+            }
+        }
+    }
+    
+    return (false, "알 수 없는 오류", Array.Empty<byte>());
+}
+```
+
+================================================================================
+8. 성능 최적화
+================================================================================
+
+8-1. 병렬 청크 다운로드 (선택 사항)
+---------------------------------
+
+**주의:** 서버 부하를 고려하여 사용하세요.
+
+```csharp
+// 동시 다운로드 제한 (예: 3개)
+var semaphore = new SemaphoreSlim(3);
+
+var chunkTasks = new Task<(int index, byte[] data)>[totalChunks];
+
+for (int i = 0; i < totalChunks; i++)
+{
+    int chunkIndex = i;
+    chunkTasks[i] = Task.Run(async () =>
+    {
+        await semaphore.WaitAsync();
+        try
+        {
+            // 청크 다운로드...
+            return (chunkIndex, chunkData);
+        }
+        finally
+        {
+            semaphore.Release();
+        }
+    });
+}
+
+var chunkResults = await Task.WhenAll(chunkTasks);
+
+// 인덱스 순으로 정렬하여 재조립
+var sortedChunks = chunkResults.OrderBy(r => r.index).ToArray();
+```
+
+8-2. 캐싱
+---------------------------------
+
+```csharp
+// 메모리 캐시
+private static readonly MemoryCache _imageCache = new MemoryCache(
+    new MemoryCacheOptions
+    {
+        SizeLimit = 100 * 1024 * 1024 // 100MB
+    });
+
+public async Task<byte[]?> GetCachedImageAsync(int messageId)
+{
+    string cacheKey = $"image_{messageId}";
+    
+    if (_imageCache.TryGetValue(cacheKey, out byte[]? cachedImage))
+    {
+        Debug.WriteLine($"[캐시] 히트: MessageId={messageId}");
+        return cachedImage;
+    }
+    
+    var (success, _, imageData) = await DownloadImageAsync(messageId);
+    
+    if (success)
+    {
+        _imageCache.Set(cacheKey, imageData, new MemoryCacheEntryOptions
+        {
+            Size = imageData.Length,
+            SlidingExpiration = TimeSpan.FromMinutes(10)
+        });
+    }
+    
+    return success ? imageData : null;
+}
+```
+
+================================================================================
+9. 테스트 시나리오
+================================================================================
+
+9-1. 단위 테스트
+---------------------------------
+
+```csharp
+[TestClass]
+public class ImageDownloadTests
+{
+    private ApiService _apiService;
+    
+    [TestInitialize]
+    public void Setup()
+    {
+        _apiService = new ApiService("127.0.0.1", 7777);
+        await _apiService.ConnectAsync();
+        await _apiService.LoginAsync("testuser", "password");
+    }
+    
+    [TestMethod]
+    public async Task DownloadSmallImage_Success()
+    {
+        // 작은 이미지 (200KB)
+        var (success, message, imageData) = await _apiService.DownloadSmallImageAsync(1);
+        
+        Assert.IsTrue(success);
+        Assert.IsTrue(imageData.Length > 0);
+    }
+    
+    [TestMethod]
+    public async Task DownloadLargeImage_Success()
+    {
+        // 큰 이미지 (2MB)
+        var progress = new Progress<int>();
+        var (success, message, imageData) = await _apiService.DownloadLargeImageAsync(2, progress);
+        
+        Assert.IsTrue(success);
+        Assert.IsTrue(imageData.Length > 400 * 1024);
+    }
+    
+    [TestMethod]
+    public async Task DownloadImage_InvalidMessageId_Fail()
+    {
+        var (success, message, imageData) = await _apiService.DownloadImageAsync(99999);
+        
+        Assert.IsFalse(success);
+        Assert.IsTrue(message.Contains("찾을 수 없습니다"));
+    }
+}
+```
+
+================================================================================
+10. 참고 사항
+================================================================================
+
+10-1. 제한 사항
+---------------------------------
+
+- 최대 다운로드 파일 크기: **10MB**
+- 청크 크기: **400KB** (고정)
+- 최대 청크 수: **25개** (10MB / 400KB)
+- 동시 다운로드 권장: **3개 이하**
+
+10-2. 보안 고려사항
+---------------------------------
+
+- ? 채팅방 참여자만 다운로드 가능 (서버 검증)
+- ? MessageId 기반 권한 검증
+- ? Path Traversal 공격 방지 (서버)
+- ? 파일 크기 제한 (서버)
+
+10-3. 네트워크 최적화
+---------------------------------
+
+- 타임아웃 설정: 30초 권장
+- 재시도 로직: 3회 권장
+- 청크 크기 최적화: 400KB (패킷 제한 고려)
+
+================================================================================
+11. 문의
+================================================================================
+
+구현 중 문제가 발생하면 다음을 확인하세요:
+
+1. 서버 로그 확인:
+   - [DOWNLOAD_IMAGE_START] 메시지
+   - [DOWNLOAD_IMAGE_CHUNK] 메시지
+   - 오류 메시지
+
+2. 클라이언트 디버그 출력:
+   - Debug.WriteLine() 로그 확인
+   - 패킷 크기 확인
+   - 청크 인덱스 확인
+
+3. 네트워크 확인:
+   - 연결 상태
+   - 타임아웃 설정
+   - 방화벽 설정
+
+================================================================================
+END OF DOCUMENT
+================================================================================

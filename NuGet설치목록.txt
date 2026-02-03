@@ -1,0 +1,11 @@
+
+------ 서버 -------------------------------
+1. Microsoft.EntityFrameworkCore.Tools
+2. Microsoft.EntityFrameworkCore.SqlServer
+3. SixLabors.ImageSharp
+---------------------------------------------
+
+------- 클라이언트 ---------------------------
+1. CommunityToolkit.Mvvm
+2. System.Drawing.Common
+-----------------------------------------------

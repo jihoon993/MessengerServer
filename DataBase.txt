@@ -1,0 +1,78 @@
+
+-- 데이터베이스 생성
+DB Name : SoleTopMessengerDB
+IP : 127.0.0.1
+
+-- 사용자 테이블 생성 --
+---------Users Table---------
+CREATE TABLE [dbo].[Users] (
+    UserId INT IDENTITY(1,1) PRIMARY KEY,
+    UserName NVARCHAR(50) NOT NULL,
+    UserEmail NVARCHAR(100) NULL,
+    UserPasswordHash NVARCHAR(256) NOT NULL,
+    CreatedAt DATETIME DEFAULT GETDATE(),
+    LastLogin DATETIME NULL,
+    Status NVARCHAR(20) DEFAULT 'Offline'
+);
+-----------------------------
+
+----- Chat Room Table -----
+CREATE TABLE [dbo].[ChatRooms] (
+    ChatRoomId INT IDENTITY(1,1) PRIMARY KEY,
+    RoomName NVARCHAR(100) NOT NULL,
+    IsGroup BIT NOT NULL DEFAULT 1,
+    OwnerUserId INT NOT NULL,
+    CreatedAt DATETIME DEFAULT GETDATE(),
+    FOREIGN KEY (OwnerUserId) REFERENCES Users(UserId)
+);
+----------------------------
+
+----- ChatRoomParticipants Table -----
+CREATE TABLE [dbo].[ChatRoomParticipants] (
+    ParticipantId INT IDENTITY(1,1) PRIMARY KEY,
+    ChatRoomId INT NOT NULL,
+    UserId INT NOT NULL,
+    JoinedAt DATETIME DEFAULT GETDATE(),
+    FOREIGN KEY (ChatRoomId) REFERENCES ChatRooms(ChatRoomId),
+    FOREIGN KEY (UserId) REFERENCES Users(UserId),
+    UNIQUE(ChatRoomId, UserId)
+);
+-----------------------------
+
+----- Messages Table -----
+CREATE TABLE [dbo].[Messages] (
+    MessageId INT IDENTITY(1,1) PRIMARY KEY,
+    ChatRoomId INT NOT NULL,
+    SenderUserId INT NOT NULL,
+    MessageType NVARCHAR(20) NOT NULL DEFAULT 'Text', -- Text, Image
+    Content NVARCHAR(MAX) NULL,
+    SentAt DATETIME DEFAULT GETDATE(),
+    IsRead BIT DEFAULT 0,
+    FOREIGN KEY (ChatRoomId) REFERENCES ChatRooms(ChatRoomId),
+    FOREIGN KEY (SenderUserId) REFERENCES Users(UserId)
+);
+-----------------------------
+
+----- Images Table -----
+CREATE TABLE [dbo].[Images] (
+    ImageId INT IDENTITY(1,1) PRIMARY KEY,
+    MessageId INT NOT NULL,
+    FileName NVARCHAR(255) NOT NULL,
+    FilePath NVARCHAR(500) NOT NULL,
+    FileSize INT NOT NULL,
+    ContentType NVARCHAR(50) NOT NULL,
+    UploadedAt DATETIME DEFAULT GETDATE(),
+    FOREIGN KEY (MessageId) REFERENCES Messages(MessageId)
+);
+------------------------------
+
+---- 1:1 Chat Room Creation Trigger ----
+CREATE VIEW [dbo].[PrivateChats] AS
+SELECT c.ChatRoomId, c.RoomName, u1.UserName AS User1, u2.UserName AS User2
+FROM ChatRooms c
+JOIN ChatRoomParticipants p1 ON c.ChatRoomId = p1.ChatRoomId
+JOIN Users u1 ON p1.UserId = u1.UserId
+JOIN ChatRoomParticipants p2 ON c.ChatRoomId = p2.ChatRoomId AND p2.UserId != p1.UserId
+JOIN Users u2 ON p2.UserId = u2.UserId
+WHERE c.IsGroup = 0;
+----------------------------------------

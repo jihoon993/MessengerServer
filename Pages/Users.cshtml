@@ -1,0 +1,83 @@
+@page
+@model MessengerServer.Pages.UsersModel
+@{
+    ViewData["Title"] = "Users";
+}
+
+<h1>사용자 관리</h1>
+
+<div class="row">
+    <div class="col-md-6">
+        <h3>새 사용자 추가</h3>
+        <form method="post" asp-page-handler="Create">
+            <div class="mb-3">
+                <label asp-for="NewUser.UserName" class="form-label">사용자 이름</label>
+                <input asp-for="NewUser.UserName" class="form-control" />
+                <span asp-validation-for="NewUser.UserName" class="text-danger"></span>
+            </div>
+            <div class="mb-3">
+                <label asp-for="NewUser.UserEmail" class="form-label">이메일</label>
+                <input asp-for="NewUser.UserEmail" class="form-control" type="email" />
+            </div>
+            <div class="mb-3">
+                <label asp-for="NewUser.UserPasswordHash" class="form-label">비밀번호</label>
+                <input asp-for="NewUser.UserPasswordHash" class="form-control" type="password" />
+                <span asp-validation-for="NewUser.UserPasswordHash" class="text-danger"></span>
+            </div>
+            <button type="submit" class="btn btn-primary">추가</button>
+        </form>
+    </div>
+</div>
+
+<hr />
+
+<h3>사용자 목록</h3>
+<table class="table">
+    <thead>
+        <tr>
+            <th>ID</th>
+            <th>사용자 이름</th>
+            <th>이메일</th>
+            <th>상태</th>
+            <th>생성일</th>
+            <th>마지막 로그인</th>
+            <th>작업</th>
+        </tr>
+    </thead>
+    <tbody>
+        @foreach (var user in Model.Users)
+        {
+            <tr>
+                <td>@user.UserId</td>
+                <td>@user.UserName</td>
+                <td>@user.UserEmail</td>
+                <td>
+                    <span class="badge @(user.Status == "Online" ? "bg-success" : "bg-secondary")">
+                        @user.Status
+                    </span>
+                </td>
+                <td>@user.CreatedAt.ToString("yyyy-MM-dd HH:mm")</td>
+                <td>@(user.LastLogin?.ToString("yyyy-MM-dd HH:mm") ?? "없음")</td>
+                <td>
+                    <form method="post" asp-page-handler="UpdateStatus" class="d-inline">
+                        <input type="hidden" name="userId" value="@user.UserId" />
+                        <input type="hidden" name="status" value="@(user.Status == "Online" ? "Offline" : "Online")" />
+                        <button type="submit" class="btn btn-sm btn-warning">
+                            상태 변경
+                        </button>
+                    </form>
+                    <form method="post" asp-page-handler="Delete" class="d-inline">
+                        <input type="hidden" name="id" value="@user.UserId" />
+                        <button type="submit" class="btn btn-sm btn-danger" onclick="return confirm('정말 삭제하시겠습니까?')">
+                            삭제
+                        </button>
+                    </form>
+                </td>
+            </tr>
+        }
+    </tbody>
+</table>
+
+@section Scripts {
+    <partial name="_ValidationScriptsPartial" />
+}
